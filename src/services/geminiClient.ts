@@ -5,6 +5,7 @@ import {
   PerspectivesAnalysis,
   PostTone,
   SocialPostsBundle,
+  SubstackDraft,
 } from '../types';
 
 async function parseErrorResponse(res: Response): Promise<string> {
@@ -198,6 +199,47 @@ export async function refineSinglePost(params: {
 
   const data = await res.json();
   return data.revisedText;
+}
+
+export async function generateSubstackDraft(params: {
+  article: NewsArticle;
+  messages: ChatMessage[];
+  stanceStatement: string;
+  takeaways: string[];
+  adoptedPerspectives: PerspectiveItem[];
+  seedPost?: string;
+  tone: PostTone;
+}): Promise<SubstackDraft> {
+  const res = await fetch('/api/gemini/substack-draft', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      article: {
+        title: params.article.title,
+        source: params.article.source,
+        category: params.article.category,
+        summary: params.article.summary,
+        paragraphs: params.article.paragraphs,
+        sourceUrl: params.article.sourceUrl,
+      },
+      messages: params.messages.map((m) => ({ role: m.role, content: m.content })),
+      stanceStatement: params.stanceStatement,
+      takeaways: params.takeaways,
+      adoptedPerspectives: params.adoptedPerspectives.map((p) => ({
+        label: p.label,
+        headline: p.headline,
+      })),
+      seedPost: params.seedPost,
+      tone: params.tone,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res));
+  }
+
+  const data = await res.json();
+  return data.substackDraft;
 }
 
 export async function importLiveArticle(params: {

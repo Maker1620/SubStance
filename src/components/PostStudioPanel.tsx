@@ -4,6 +4,9 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
+  FileCode2,
+  FileText,
   Loader2,
   Plus,
   RefreshCw,
@@ -18,12 +21,23 @@ import {
   PostTone,
   SocialPlatform,
   SocialPostsBundle,
+  SubstackDraft,
 } from '../types';
 import {
   extractUserStance,
   generateSocialPosts,
+  generateSubstackDraft,
   refineSinglePost,
 } from '../services/geminiClient';
+import {
+  copyRichSubstackDraft,
+  downloadTextFile,
+  formatStandaloneSubstackHtml,
+  formatSubstackHtmlBody,
+  formatSubstackMarkdown,
+  markdownToSimpleHtml,
+  slugifyFilename,
+} from '../utils/substackExport';
 
 interface PostStudioPanelProps {
   article: NewsArticle;
@@ -53,6 +67,7 @@ const PLATFORMS: Array<{ id: SocialPlatform; label: string; limit?: number }> = 
   { id: 'linkedin', label: 'LinkedIn', limit: 3000 },
   { id: 'threads', label: 'Threads', limit: 500 },
   { id: 'quote', label: 'Quote Card' },
+  { id: 'substack', label: 'Substack' },
 ];
 
 export function PostStudioPanel({
@@ -74,10 +89,13 @@ export function PostStudioPanel({
   const [includeHashtags, setIncludeHashtags] = useState(false);
   const [activePlatform, setActivePlatform] = useState<SocialPlatform>('x');
   const [xMode, setXMode] = useState<'single' | 'thread'>('single');
+  const [substackView, setSubstackView] = useState<'preview' | 'markdown'>('preview');
+  const [substackMarkdownEdit, setSubstackMarkdownEdit] = useState<string>('');
   const [newTakeawayInput, setNewTakeawayInput] = useState('');
 
   const [extracting, setExtracting] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [generatingSubstack, setGeneratingSubstack] = useState(false);
   const [refining, setRefining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -85,7 +103,17 @@ export function PostStudioPanel({
   // Clear stale error when article changes
   useEffect(() => {
     setError(null);
+    setSubstackMarkdownEdit('');
   }, [article.id]);
+
+  // Sync markdown editor text whenever a fresh Substack draft is stored on the bundle
+  useEffect(() => {
+    if (postsBundle?.substackDraft) {
+      setSubstackMarkdownEdit(formatSubstackMarkdown(postsBundle.substackDraft, article));
+    } else {
+      setSubstackMarkdownEdit('');
+    }
+  }, [postsBundle?.substackDraft, article]);
 
   async function handleExtractStance() {
     setExtracting(true);
@@ -134,6 +162,80 @@ export function PostStudioPanel({
     }
   }
 
+  async function handleGenerateSubstackDraft(seedPost?: string) {
+    if (!postsBundle) return;
+    setActivePlatform('substack');
+    setGeneratingSubstack(true);
+    setError(null);
+    try {
+      const draft: SubstackDraft = await generateSubstackDraft({
+        article,
+        messages,
+        stanceStatement,
+        takeaways: pinnedTakeaways,
+        adoptedPerspectives,
+        seedPost,
+        tone,
+      });
+      onUpdateBundle({ ...postsBundle, substackDraft: draft });
+      setSubstackMarkdownEdit(formatSubstackMarkdown(draft, article));
+      setSubstackView('preview');
+      onNotify('Substack draft article ready to export.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate Substack draft.');
+    } finally {
+      setGeneratingSubstack(false);
+    }
+  }
+
+  async function handleCopyForSubstack() {
+    if (!postsBundle?.substackDraft) return;
+    const isCustomMd =
+      substackView === 'markdown' ||
+      substackMarkdownEdit.trim() !==
+        formatSubstackMarkdown(postsBundle.substackDraft, article).trim();
+    const plain = substackMarkdownEdit || formatSubstackMarkdown(postsBundle.substackDraft, article);
+    const html = isCustomMd
+      ? markdownToSimpleHtml(plain)
+      : formatSubstackHtmlBody(postsBundle.substackDraft, article);
+    try {
+      const mode = await copyRichSubstackDraft(html, plain);
+      setCopiedKey('substack-rich');
+      onNotify(
+        mode === 'rich'
+          ? 'Copied rich draft — paste straight into Substack.'
+          : 'Copied Markdown draft to clipboard.'
+      );
+      window.setTimeout(
+        () => setCopiedKey((prev) => (prev === 'substack-rich' ? null : prev)),
+        2000
+      );
+    } catch {
+      onNotify('Unable to copy draft—try downloading the .md file instead.');
+    }
+  }
+
+  function handleDownloadSubstackMarkdown() {
+    if (!postsBundle?.substackDraft) return;
+    const md = substackMarkdownEdit || formatSubstackMarkdown(postsBundle.substackDraft, article);
+    const slug = slugifyFilename(postsBundle.substackDraft.title);
+    downloadTextFile(`${slug}-substack-draft.md`, md, 'text/markdown;charset=utf-8');
+    onNotify('Downloaded Substack Markdown draft (.md).');
+  }
+
+  function handleDownloadSubstackHtml() {
+    if (!postsBundle?.substackDraft) return;
+    const isCustomMd =
+      substackMarkdownEdit.trim() !==
+      formatSubstackMarkdown(postsBundle.substackDraft, article).trim();
+    const html = isCustomMd
+      ? `<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>${postsBundle.substackDraft.title}</title></head><body>${markdownToSimpleHtml(substackMarkdownEdit)}</body></html>`
+      : formatStandaloneSubstackHtml(postsBundle.substackDraft, article);
+    const slug = slugifyFilename(postsBundle.substackDraft.title);
+    downloadTextFile(`${slug}-substack-draft.html`, html, 'text/html;charset=utf-8');
+    onNotify('Downloaded Substack HTML draft (.html).');
+  }
+
   function getActiveEditableText(): string {
     if (!postsBundle) return '';
     if (activePlatform === 'x') {
@@ -141,6 +243,12 @@ export function PostStudioPanel({
     }
     if (activePlatform === 'linkedin') return postsBundle.linkedIn;
     if (activePlatform === 'threads') return postsBundle.threads;
+    if (activePlatform === 'substack') {
+      if (substackMarkdownEdit) return substackMarkdownEdit;
+      return postsBundle.substackDraft
+        ? formatSubstackMarkdown(postsBundle.substackDraft, article)
+        : '';
+    }
     return `${postsBundle.quoteCard.quote}\n\n${postsBundle.quoteCard.caption}`;
   }
 
@@ -157,6 +265,8 @@ export function PostStudioPanel({
       onUpdateBundle({ ...postsBundle, linkedIn: newText });
     } else if (activePlatform === 'threads') {
       onUpdateBundle({ ...postsBundle, threads: newText });
+    } else if (activePlatform === 'substack') {
+      setSubstackMarkdownEdit(newText);
     }
   }
 
@@ -478,7 +588,7 @@ export function PostStudioPanel({
         <section className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white">
           {/* Platform Tabs */}
           <div className="border-b border-slate-100 p-3 sm:px-5">
-            <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1">
+            <div className="flex items-center gap-1 overflow-x-auto rounded-xl bg-slate-100 p-1 sm:grid sm:grid-cols-5">
               {PLATFORMS.map((platform) => {
                 const active = activePlatform === platform.id;
                 return (
@@ -486,7 +596,7 @@ export function PostStudioPanel({
                     key={platform.id}
                     type="button"
                     onClick={() => setActivePlatform(platform.id)}
-                    className={`min-h-[42px] rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap truncate ${
+                    className={`min-h-[42px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-2 sm:truncate ${
                       active
                         ? 'bg-white text-[#11161D] shadow-xs'
                         : 'text-[#4B5563] hover:text-[#11161D]'
@@ -551,7 +661,176 @@ export function PostStudioPanel({
               )}
 
             {/* Platform Content Area */}
-            {activePlatform === 'quote' ? (
+            {activePlatform === 'substack' ? (
+              <div className="space-y-4">
+                {generatingSubstack ? (
+                  <div className="rounded-2xl border border-slate-100 bg-[#F7F8FA] p-6 text-center">
+                    <Loader2
+                      className="mx-auto h-6 w-6 animate-spin text-[#1E40AF]"
+                      aria-hidden="true"
+                    />
+                    <p className="font-editorial mt-3 text-lg font-semibold text-[#11161D]">
+                      Drafting Your Substack Article
+                    </p>
+                    <p className="mt-1 text-xs text-[#64748B]">
+                      Expanding your stance and takeaways into a structured newsletter essay…
+                    </p>
+                  </div>
+                ) : !postsBundle.substackDraft ? (
+                  <div className="rounded-2xl border border-slate-200/80 bg-[#F9FAFB] p-6 text-center">
+                    <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#EFF6FF] text-[#1E40AF]">
+                      <FileText className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <h3 className="font-editorial mt-3 text-lg font-semibold text-[#11161D]">
+                      Turn Your Take into a Substack Draft
+                    </h3>
+                    <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#4B5563]">
+                      Expand your stance, discussion highlights, and takeaways into a formatted Substack article ready to paste into Substack’s editor or export as Markdown and HTML.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleGenerateSubstackDraft(postsBundle.linkedIn || postsBundle.xSingle)}
+                      className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1E40AF] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#1E3A8A] active:scale-[0.98]"
+                    >
+                      <FileText className="h-4 w-4" aria-hidden="true" />
+                      <span>Generate Substack Draft Article</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {/* Preview / Edit Markdown bar + word count */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex rounded-lg bg-slate-100 p-1">
+                        <button
+                          type="button"
+                          onClick={() => setSubstackView('preview')}
+                          className={`min-h-[36px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                            substackView === 'preview'
+                              ? 'bg-white text-[#11161D] shadow-xs'
+                              : 'text-[#4B5563]'
+                          }`}
+                        >
+                          Newsletter Preview
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSubstackView('markdown')}
+                          className={`min-h-[36px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                            substackView === 'markdown'
+                              ? 'bg-white text-[#11161D] shadow-xs'
+                              : 'text-[#4B5563]'
+                          }`}
+                        >
+                          Edit Markdown
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono text-xs text-[#64748B] tabular-nums">
+                          {
+                            (substackMarkdownEdit || formatSubstackMarkdown(postsBundle.substackDraft, article))
+                              .trim()
+                              .split(/\s+/)
+                              .filter(Boolean).length
+                          }{' '}
+                          words ·{' '}
+                          {Math.max(
+                            2,
+                            Math.round(
+                              (substackMarkdownEdit || formatSubstackMarkdown(postsBundle.substackDraft, article))
+                                .trim()
+                                .split(/\s+/)
+                                .filter(Boolean).length / 220
+                            )
+                          )}{' '}
+                          min read
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleGenerateSubstackDraft(postsBundle.linkedIn || postsBundle.xSingle)
+                          }
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-[#4B5563] hover:bg-slate-50 hover:text-[#11161D] whitespace-nowrap shrink-0"
+                        >
+                          <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                          <span>Redraft</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {substackView === 'preview' ? (
+                      <article className="rounded-2xl border border-slate-200/80 bg-[#FCFDFF] p-5 sm:p-7 space-y-5">
+                        <header className="border-b border-slate-200/70 pb-4">
+                          <p className="text-xs font-medium text-[#64748B]">
+                            Substack Draft · {article.category}
+                          </p>
+                          <h3 className="font-editorial mt-2 text-2xl font-semibold leading-tight text-[#11161D]">
+                            {postsBundle.substackDraft.title}
+                          </h3>
+                          <p className="mt-2 text-[15px] leading-relaxed text-[#4B5563]">
+                            {postsBundle.substackDraft.subtitle}
+                          </p>
+                        </header>
+
+                        <p className="text-[15px] leading-[1.7] text-[#1F2937]">
+                          {postsBundle.substackDraft.lede}
+                        </p>
+
+                        {postsBundle.substackDraft.sections.map((sec, sIdx) => (
+                          <div key={sIdx} className="space-y-2.5">
+                            <h4 className="font-editorial text-lg font-semibold text-[#11161D]">
+                              {sec.heading}
+                            </h4>
+                            {sec.paragraphs.map((para, pIdx) => (
+                              <p key={pIdx} className="text-[15px] leading-[1.7] text-[#1F2937]">
+                                {para}
+                              </p>
+                            ))}
+                          </div>
+                        ))}
+
+                        {postsBundle.substackDraft.pullQuote && (
+                          <blockquote className="rounded-xl bg-[#F3F5F9] px-5 py-4 font-editorial text-base italic leading-relaxed text-[#11161D]">
+                            “{postsBundle.substackDraft.pullQuote}”
+                          </blockquote>
+                        )}
+
+                        {postsBundle.substackDraft.keyTakeaways.length > 0 && (
+                          <div className="space-y-2 pt-1">
+                            <h4 className="font-editorial text-base font-semibold text-[#11161D]">
+                              Key Takeaways
+                            </h4>
+                            <ul className="list-disc space-y-1.5 pl-5 text-[14.5px] leading-relaxed text-[#1F2937] marker:text-[#1E40AF]">
+                              {postsBundle.substackDraft.keyTakeaways.map((item, idx) => (
+                                <li key={idx}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        <footer className="space-y-2 border-t border-slate-200/70 pt-4 text-sm text-[#374151]">
+                          <p>
+                            <strong className="font-semibold text-[#11161D]">Over to you: </strong>
+                            {postsBundle.substackDraft.closingPrompt}
+                          </p>
+                          <p className="text-xs italic text-[#64748B]">
+                            {postsBundle.substackDraft.sourceCredit}
+                          </p>
+                        </footer>
+                      </article>
+                    ) : (
+                      <textarea
+                        rows={16}
+                        value={substackMarkdownEdit}
+                        onChange={(e) => setSubstackMarkdownEdit(e.target.value)}
+                        aria-label="Substack draft Markdown editor"
+                        className="w-full rounded-xl border border-slate-200 bg-[#F9FAFB] p-4 font-mono text-xs leading-relaxed text-[#11161D] focus:border-[#1E40AF] focus:bg-white focus:outline-none"
+                      />
+                    )}
+                  </>
+                )}
+              </div>
+            ) : activePlatform === 'quote' ? (
               <div className="space-y-4">
                 {/* Visual Editorial Quote Card */}
                 <div className="rounded-2xl bg-[#11161D] p-6 text-white sm:p-8">
@@ -630,74 +909,152 @@ export function PostStudioPanel({
               />
             )}
 
-            {/* Quick Refinement Buttons */}
-            <div className="mt-4 flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-[#64748B] mr-1">Refine:</span>
-              {['Make it punchier', 'Add more nuance', 'Sharpen opening hook'].map((instruction) => (
-                <button
-                  key={instruction}
-                  type="button"
-                  disabled={refining}
-                  onClick={() => handleRefine(instruction)}
-                  className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-[#374151] transition-colors hover:border-[#1E40AF]/50 hover:text-[#1E40AF] disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {instruction}
-                </button>
-              ))}
-              {refining && (
-                <Loader2 className="h-4 w-4 animate-spin text-[#1E40AF]" aria-hidden="true" />
-              )}
-            </div>
-
-            {/* Action Bar: Copy, Native Share, Save, Download PNG */}
-            <div className="mt-5 flex flex-wrap items-center gap-2.5 border-t border-slate-100 pt-4">
-              <button
-                type="button"
-                onClick={() => handleShare(currentDraftText)}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#11161D] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1E293B] active:scale-[0.98] whitespace-nowrap shrink-0"
-              >
-                <Share2 className="h-4 w-4" aria-hidden="true" />
-                <span>Share Post</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleCopy(currentDraftText, activePlatform)}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#11161D] transition-colors hover:bg-slate-50 active:scale-[0.98] whitespace-nowrap shrink-0"
-              >
-                {copiedKey === activePlatform ? (
-                  <>
-                    <Check className="h-4 w-4 text-[#1E40AF]" aria-hidden="true" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-4 w-4" aria-hidden="true" />
-                    <span>Copy Text</span>
-                  </>
+            {/* Quick Refinement Buttons (for short-form social platforms) */}
+            {activePlatform !== 'substack' && (
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-[#64748B] mr-1">Refine:</span>
+                {['Make it punchier', 'Add more nuance', 'Sharpen opening hook'].map((instruction) => (
+                  <button
+                    key={instruction}
+                    type="button"
+                    disabled={refining}
+                    onClick={() => handleRefine(instruction)}
+                    className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-[#374151] transition-colors hover:border-[#1E40AF]/50 hover:text-[#1E40AF] disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {instruction}
+                  </button>
+                ))}
+                {refining && (
+                  <Loader2 className="h-4 w-4 animate-spin text-[#1E40AF]" aria-hidden="true" />
                 )}
-              </button>
+              </div>
+            )}
 
-              <button
-                type="button"
-                onClick={() => onSaveDraft(activePlatform, currentDraftText)}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#11161D] transition-colors hover:bg-slate-50 active:scale-[0.98] whitespace-nowrap shrink-0"
-              >
-                <Bookmark className="h-4 w-4 text-[#1E40AF]" aria-hidden="true" />
-                <span>Save Draft</span>
-              </button>
+            {/* Action Bar */}
+            {activePlatform === 'substack' ? (
+              postsBundle.substackDraft && !generatingSubstack && (
+                <div className="mt-5 space-y-3 border-t border-slate-100 pt-4">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleCopyForSubstack}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#11161D] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1E293B] active:scale-[0.98] whitespace-nowrap shrink-0"
+                    >
+                      {copiedKey === 'substack-rich' ? (
+                        <>
+                          <Check className="h-4 w-4" aria-hidden="true" />
+                          <span>Copied for Substack</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-4 w-4" aria-hidden="true" />
+                          <span>Copy for Substack</span>
+                        </>
+                      )}
+                    </button>
 
-              {activePlatform === 'quote' && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadSubstackMarkdown}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#11161D] transition-colors hover:bg-slate-50 active:scale-[0.98] whitespace-nowrap shrink-0"
+                    >
+                      <Download className="h-4 w-4 text-[#1E40AF]" aria-hidden="true" />
+                      <span>Download .md</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadSubstackHtml}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#11161D] transition-colors hover:bg-slate-50 active:scale-[0.98] whitespace-nowrap shrink-0"
+                    >
+                      <FileCode2 className="h-4 w-4 text-[#1E40AF]" aria-hidden="true" />
+                      <span>Download .html</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onSaveDraft('substack', currentDraftText)}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#11161D] transition-colors hover:bg-slate-50 active:scale-[0.98] whitespace-nowrap shrink-0"
+                    >
+                      <Bookmark className="h-4 w-4 text-[#1E40AF]" aria-hidden="true" />
+                      <span>Save Draft</span>
+                    </button>
+
+                    <a
+                      href="https://substack.com/publish/post"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#1E40AF]/30 bg-[#EFF6FF] px-4 py-2 text-xs font-semibold text-[#1E40AF] transition-colors hover:bg-blue-100 active:scale-[0.98] whitespace-nowrap shrink-0"
+                    >
+                      <span>Open Substack Editor</span>
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                  </div>
+                  <p className="text-xs text-[#64748B]">
+                    Tip: Tap <span className="font-medium text-[#11161D]">Copy for Substack</span>, then open Substack’s editor and paste to keep headings, quotes, and bullet points intact.
+                  </p>
+                </div>
+              )
+            ) : (
+              <div className="mt-5 flex flex-wrap items-center gap-2.5 border-t border-slate-100 pt-4">
                 <button
                   type="button"
-                  onClick={handleDownloadQuoteCard}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#1E40AF]/30 bg-[#EFF6FF] px-4 py-2 text-xs font-semibold text-[#1E40AF] transition-colors hover:bg-blue-100 active:scale-[0.98] whitespace-nowrap shrink-0"
+                  onClick={() => handleShare(currentDraftText)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#11161D] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1E293B] active:scale-[0.98] whitespace-nowrap shrink-0"
                 >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  <span>Download PNG</span>
+                  <Share2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Share Post</span>
                 </button>
-              )}
-            </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleCopy(currentDraftText, activePlatform)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#11161D] transition-colors hover:bg-slate-50 active:scale-[0.98] whitespace-nowrap shrink-0"
+                >
+                  {copiedKey === activePlatform ? (
+                    <>
+                      <Check className="h-4 w-4 text-[#1E40AF]" aria-hidden="true" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-4 w-4" aria-hidden="true" />
+                      <span>Copy Text</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onSaveDraft(activePlatform, currentDraftText)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#11161D] transition-colors hover:bg-slate-50 active:scale-[0.98] whitespace-nowrap shrink-0"
+                >
+                  <Bookmark className="h-4 w-4 text-[#1E40AF]" aria-hidden="true" />
+                  <span>Save Draft</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleGenerateSubstackDraft(currentDraftText)}
+                  disabled={generatingSubstack}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#1E40AF]/30 bg-[#EFF6FF] px-4 py-2 text-xs font-semibold text-[#1E40AF] transition-colors hover:bg-blue-100 disabled:opacity-60 active:scale-[0.98] whitespace-nowrap shrink-0"
+                >
+                  <FileText className="h-4 w-4" aria-hidden="true" />
+                  <span>Export as Substack Draft</span>
+                </button>
+
+                {activePlatform === 'quote' && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadQuoteCard}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#11161D] transition-colors hover:bg-slate-50 active:scale-[0.98] whitespace-nowrap shrink-0"
+                  >
+                    <Download className="h-4 w-4 text-[#1E40AF]" aria-hidden="true" />
+                    <span>Download PNG</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </section>
       )}

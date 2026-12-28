@@ -1,6 +1,7 @@
-import { Check, Copy, Share2, Trash2, X } from 'lucide-react';
+import { Check, Copy, Download, Share2, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import { SavedPostDraft } from '../types';
+import { downloadTextFile, slugifyFilename } from '../utils/substackExport';
 
 interface SavedDraftsSheetProps {
   open: boolean;
@@ -15,6 +16,7 @@ const PLATFORM_LABELS: Record<string, string> = {
   linkedin: 'LinkedIn',
   threads: 'Threads',
   quote: 'Quote Card',
+  substack: 'Substack Draft',
 };
 
 export function SavedDraftsSheet({
@@ -132,6 +134,23 @@ export function SavedDraftsSheet({
                         </>
                       )}
                     </button>
+                    {draft.platform === 'substack' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          downloadTextFile(
+                            `${slugifyFilename(draft.articleTitle)}-substack-draft.md`,
+                            draft.content,
+                            'text/markdown;charset=utf-8'
+                          );
+                          onNotify('Downloaded Substack Markdown draft (.md).');
+                        }}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-[#1E40AF] hover:bg-slate-50"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>.md</span>
+                      </button>
+                    )}
                   </div>
                   <button
                     type="button"

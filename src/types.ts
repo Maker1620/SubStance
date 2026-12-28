@@ -50,6 +50,22 @@ export interface QuoteCardData {
   caption: string;
 }
 
+export interface SubstackSection {
+  heading: string;
+  paragraphs: string[];
+}
+
+export interface SubstackDraft {
+  title: string;
+  subtitle: string;
+  lede: string;
+  sections: SubstackSection[];
+  pullQuote: string;
+  keyTakeaways: string[];
+  closingPrompt: string;
+  sourceCredit: string;
+}
+
 export interface SocialPostsBundle {
   summaryTakeaways: string[];
   xSingle: string;
@@ -57,11 +73,12 @@ export interface SocialPostsBundle {
   linkedIn: string;
   threads: string;
   quoteCard: QuoteCardData;
+  substackDraft?: SubstackDraft;
 }
 
 export type PostTone = 'Sharp & Analytical' | 'Conversational' | 'Bold & Persuasive' | 'Measured & Balanced';
 
-export type SocialPlatform = 'x' | 'linkedin' | 'threads' | 'quote';
+export type SocialPlatform = 'x' | 'linkedin' | 'threads' | 'quote' | 'substack';
 
 export interface SavedPostDraft {
   id: string;

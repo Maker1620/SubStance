@@ -455,6 +455,125 @@ Rules:
     }
   });
 
+  // 5b. Expand a post and user stance into a structured Substack draft article
+  app.post('/api/gemini/substack-draft', async (req, res) => {
+    try {
+      const {
+        article,
+        messages,
+        stanceStatement,
+        takeaways,
+        adoptedPerspectives,
+        seedPost,
+        tone,
+      } = req.body as {
+        article?: ArticlePayload & { sourceUrl?: string };
+        messages?: ChatTurn[];
+        stanceStatement?: string;
+        takeaways?: string[];
+        adoptedPerspectives?: Array<{ label: string; headline: string }>;
+        seedPost?: string;
+        tone?: string;
+      };
+
+      if (!article?.title) {
+        res.status(400).json({ error: 'Article context is required.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const chatContext = (messages || [])
+        .slice(-10)
+        .map((m) => `${m.role === 'user' ? 'Reader' : 'Gemini'}: ${m.content}`)
+        .join('\n');
+
+      const prompt = [
+        buildArticleContext(article),
+        article.sourceUrl ? `ORIGINAL URL: ${article.sourceUrl}` : '',
+        '',
+        `VOICE & TONE: ${tone || 'Sharp & Analytical'}`,
+        `READER STANCE: ${stanceStatement?.trim() || 'Articulate a clear, grounded point of view informed by the article.'}`,
+        seedPost?.trim() ? `SOCIAL POST TO EXPAND INTO AN ESSAY:\n${seedPost.trim()}` : '',
+        takeaways?.length ? `KEY TAKEAWAYS:\n${takeaways.map((t) => `- ${t}`).join('\n')}` : '',
+        adoptedPerspectives?.length
+          ? `PERSPECTIVES TO ENGAGE WITH:\n${adoptedPerspectives.map((p) => `- ${p.label}: ${p.headline}`).join('\n')}`
+          : '',
+        chatContext ? `DISCUSSION TRANSCRIPT:\n${chatContext}` : '',
+        '',
+        'Write a publication-ready Substack newsletter draft article (approx. 550-750 words) in the reader’s authentic voice that expands their opinion on this news story, fairly engages competing viewpoints, and closes with a thoughtful question for subscribers.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: MODEL,
+        input: prompt,
+        system_instruction: `You are an accomplished Substack essay editor helping an informed reader turn their news discussion and social post into a crisp, publishable Substack draft article.
+Guidelines:
+- Sound like an incisive independent newsletter writer—clear, direct, grounded in reporting, never robotic or bloated.
+- Avoid clichés like "In today's world", "Let's unpack this", or "Only time will tell".
+- Structure cleanly: compelling title, punchy 1-sentence subtitle, engaging opening lede, 3 focused subheaded sections (each with 2 short, scannable paragraphs), 1 memorable pull quote, 3-4 crisp key takeaways, a thoughtful closing question for Substack comments, and a clean source credit line.`,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: 'Compelling Substack essay headline.' },
+              subtitle: { type: 'string', description: 'Crisp 1-sentence Substack deck/subtitle.' },
+              lede: { type: 'string', description: 'Opening paragraph hooking the reader into the stakes.' },
+              sections: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    heading: { type: 'string' },
+                    paragraphs: {
+                      type: 'array',
+                      items: { type: 'string' },
+                    },
+                  },
+                  required: ['heading', 'paragraphs'],
+                },
+              },
+              pullQuote: { type: 'string', description: 'One bold, quotable sentence from the essay.' },
+              keyTakeaways: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+              closingPrompt: {
+                type: 'string',
+                description: 'A substantive question inviting Substack subscribers to reply in comments.',
+              },
+              sourceCredit: {
+                type: 'string',
+                description: 'Brief attribution citing the news article and publication.',
+              },
+            },
+            required: [
+              'title',
+              'subtitle',
+              'lede',
+              'sections',
+              'pullQuote',
+              'keyTakeaways',
+              'closingPrompt',
+              'sourceCredit',
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+      res.json({ substackDraft: parsed });
+    } catch (err) {
+      const formatted = formatApiError(err);
+      res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
+    }
+  });
+
   // 6. Import live news article by URL (url_context) or Topic Briefing (google_search)
   app.post('/api/gemini/import-article', async (req, res) => {
     try {
