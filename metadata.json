@@ -1,0 +1,6 @@
+{
+  "name": "Stance",
+  "description": "Read news articles, discuss issues and explore perspectives with Google Gemini, and turn your takeaways into ready-to-share social posts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
